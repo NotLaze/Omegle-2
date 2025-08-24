@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Random Chat — GitHub Pages</title>
+  <!-- Tailwind CSS CDN (no build step) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Hide elements until JS initializes */
+    .js-hide{display:none}
+    video{background:#000;}
+    /* Mobile safe area padding */
+    .safe{padding-bottom: env(safe-area-inset-bottom)}
+    /* Smooth scroll for logs */
+    #log{scroll-behavior:smooth}
+  </style>
+</head>
+<body class="min-h-screen bg-slate-900 text-slate-100">
+  <!-- ========================= README (inline) ========================= -->
+  <!--
+  HOW TO DEPLOY (GitHub Pages):
+  1) Create a Firebase project at https://console.firebase.google.com
+     - Enable Firestore in test mode (or with proper security rules)
+     - In Project settings -> General -> Your apps -> Web app, copy config
+  2) Paste your Firebase config in the CONFIG section below.
+  3) Push this single file to a public GitHub repo (e.g., random-chat).
+  4) In GitHub repo -> Settings -> Pages -> set Source to main branch (root) and save.
+  5) Open your GitHub Pages URL. Done.
+
+  Notes / Limits:
+  - This uses WebRTC with Firestore as the signaling server (serverless). No backend needed.
+  - Works on HTTPS only (GitHub Pages is HTTPS). Camera/mic permission required for video.
+  - NAT/Firewall: Some strict networks require a TURN server. This demo uses public STUN only.
+  - For production, add your own TURN (e.g., via Twilio/Xirsys) in the ICE servers list.
+  - Firestore Rules Example (simple; tighten for production):
+    rules_version = '2';
+    service cloud.firestore {
+      match /databases/{database}/documents {
+        match /rooms/{roomId} {
+          allow read, write: if true; // Demo only — restrict for production!
+          match /callerCandidates/{docId} { allow read, write: if true; }
+          match /calleeCandidates/{docId} { allow read, write: if true; }
+        }
+      }
+    }
+  -->
+  <!-- ========================= UI ========================= -->
+  <header class="p-4 md:p-6 border-b border-slate-800 bg-slate-900/60 backdrop-blur sticky top-0 z-10">
+    <div class="max-w-6xl mx-auto flex items-center justify-between gap-4">
+      <h1 class="text-xl md:text-2xl font-bold">Random Chat</h1>
+      <div class="flex items-center gap-2 text-xs md:text-sm">
+        <span class="px-2 py-1 rounded-full bg-emerald-600/20 border border-emerald-600/30" id="status">idle</span>
+        <button id="btnHelp" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700">Help</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <!-- Video Area -->
+    <section class="lg:col-span-2 space-y-3">
+      <div class="grid grid-cols-2 gap-3">
+        <div class="rounded-2xl overflow-hidden border border-slate-800 bg-black aspect-video relative">
+          <video id="remoteVideo" autoplay playsinline class="w-full h-full object-cover"></video>
+          <div id="remoteBadge" class="absolute top-2 left-2 text-xs px-2 py-1 rounded bg-slate-900/70 border border-slate-700">Stranger</div>
+        </div>
+        <div class="rounded-2xl overflow-hidden border border-slate-800 bg-black aspect-video relative">
+          <video id="localVideo" autoplay muted playsinline class="w-full h-full object-cover"></video>
+          <div class="absolute top-2 left-2 text-xs px-2 py-1 rounded bg-slate-900/70 border border-slate-700">You</div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap gap-2">
+        <button id="btnStart" class="px-4 py-2 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50">Enable Camera</button>
+        <button id="btnFind" class="px-4 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50" disabled>Find Stranger</button>
+        <button id="btnNext" class="px-4 py-2 rounded-2xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50" disabled>Next</button>
+        <button id="btnMute" class="px-4 py-2 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 disabled:opacity-50" disabled>Mute</button>
+        <button id="btnVideo" class="px-4 py-2 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 disabled:opacity-50" disabled>Camera Off</button>
+      </div>
+
+      <details class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <summary class="cursor-pointer text-slate-300">Connection log</summary>
+        <pre id="log" class="mt-3 max-h-48 overflow-auto text-xs whitespace-pre-wrap"></pre>
+      </details>
+    </section>
+
+    <!-- Chat Area -->
+    <aside class="lg:col-span-1 flex flex-col gap-3">
+      <div class="grow rounded-2xl border border-slate-800 bg-slate-900/40 p-3 flex flex-col">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="font-semibold">Text Chat</h2>
+          <span id="dcStatus" class="text-xs px-2 py-1 rounded bg-slate-800 border border-slate-700">closed</span>
+        </div>
+        <div id="chat" class="flex-1 overflow-auto space-y-2 p-1"></div>
+        <div class="mt-3 flex gap-2">
+          <input id="msg" type="text" placeholder="Type a message…" class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 focus:outline-none" disabled/>
+          <button id="send" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50" disabled>Send</button>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-slate-800 bg-slate-900/40 p-4 text-sm leading-relaxed">
+        <h3 class="font-semibold mb-2">Safety</h3>
+        <ul class="list-disc ml-5 space-y-1 text-slate-300">
+          <li>Do not share personal info.</li>
+          <li>Click <em>Next</em> to skip uncomfortable chats.</li>
+          <li>Report abuse on your repo issues page.</li>
+        </ul>
+      </div>
+    </aside>
+  </main>
+
+  <!-- ========================= SCRIPTS ========================= -->
+  <!-- Firebase SDKs (modular) -->
+  <script type="module">
+    /******************* CONFIG *******************/
+    // 1) Replace with your Firebase web app config ↓↓↓
+    const firebaseConfig = {
+       apiKey: "AIzaSyDXie5ggCLmvXDbrFrpPWHe6DhFnMM-58M",
+       authDomain: "omegle-2-17e9b.firebaseapp.com",
+        projectId: "omegle-2-17e9b",
+       storageBucket: "omegle-2-17e9b.firebasestorage.app",
+       messagingSenderId: "469887614542",
+      appId: "1:469887614542:web:5987b8e5c7b913dba40d1f"
+    };
+
+    // 2) Optional: Add your TURN servers here for reliability
+    const iceServers = [
+      { urls: ["stun:stun.l.google.com:19302", "stun:global.stun.twilio.com:3478"] },
+      // Example TURN (replace with your credentials):
+      // { urls: "turn:YOUR_TURN_DOMAIN:3478", username: "user", credential: "pass" }
+    ];
+
+    /******************* IMPORTS *******************/
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getFirestore, collection, addDoc, doc, setDoc, getDoc, updateDoc, onSnapshot, deleteDoc, query, where, limit, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+
+    /******************* DOM *******************/
+    const $ = (s)=>document.querySelector(s);
+    const statusBadge = $('#status');
+    const dcStatus = $('#dcStatus');
+    const localVideo = $('#localVideo');
+    const remoteVideo = $('#remoteVideo');
+    const btnStart = $('#btnStart');
+    const btnFind = $('#btnFind');
+    const btnNext = $('#btnNext');
+    const btnMute = $('#btnMute');
+    const btnVideo = $('#btnVideo');
+    const btnHelp = $('#btnHelp');
+    const logEl = $('#log');
+    const chatEl = $('#chat');
+    const msgInput = $('#msg');
+    const sendBtn = $('#send');
+
+    /******************* STATE *******************/
+    let pc = null;
+    let localStream = null;
+    let remoteStream = null;
+    let roomRef = null; // Firestore room doc ref
+    let isCaller = false;
+    let dataChannel = null;
+
+    function log(...args){
+      console.log(...args);
+      logEl.textContent += args.map(a=> typeof a==='object'? JSON.stringify(a): String(a)).join(' ') + '\n';
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    function setStatus(t){ statusBadge.textContent = t; }
+
+    /******************* UI HANDLERS *******************/
+    btnHelp.addEventListener('click',()=>{
+      alert('Instructions:\n1) Click "Enable Camera" and allow permissions.\n2) Click "Find Stranger" to be matched.\n3) Use text chat or mic/cam.\n4) Click "Next" to skip.');
+    });
+
+    btnStart.addEventListener('click', async ()=>{
+      try{
+        setStatus('requesting media…');
+        localStream = await navigator.mediaDevices.getUserMedia({video:true, audio:true});
+        localVideo.srcObject = localStream;
+        setStatus('ready');
+        btnFind.disabled = false;
+        btnMute.disabled = false;
+        btnVideo.disabled = false;
+        btnStart.disabled = true;
+        log('Got local media');
+      }catch(err){
+        alert('Failed to access camera/mic: '+ err.message);
+        setStatus('permission denied');
+      }
+    });
+
+    btnMute.addEventListener('click', ()=>{
+      if(!localStream) return;
+      const enabled = localStream.getAudioTracks().some(t=>t.enabled);
+      localStream.getAudioTracks().forEach(t=> t.enabled = !enabled);
+      btnMute.textContent = enabled ? 'Unmute' : 'Mute';
+    });
+
+    btnVideo.addEventListener('click', ()=>{
+      if(!localStream) return;
+      const enabled = localStream.getVideoTracks().some(t=>t.enabled);
+      localStream.getVideoTracks().forEach(t=> t.enabled = !enabled);
+      btnVideo.textContent = enabled ? 'Camera On' : 'Camera Off';
+    });
+
+    sendBtn.addEventListener('click', sendMessage);
+    msgInput.addEventListener('keydown', (e)=>{ if(e.key==='Enter') sendMessage(); });
+
+    function addBubble(text, who='you'){
+      const wrap = document.createElement('div');
+      wrap.className = `flex ${who==='you'? 'justify-end':'justify-start'}`;
+      const b = document.createElement('div');
+      b.className = `max-w-[80%] px-3 py-2 rounded-2xl border ${who==='you'? 'bg-indigo-600 border-indigo-500':'bg-slate-800 border-slate-700'}`;
+      b.textContent = text;
+      wrap.appendChild(b);
+      chatEl.appendChild(wrap);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    function setDCStatus(open){
+      dcStatus.textContent = open? 'open':'closed';
+      msgInput.disabled = !open;
+      sendBtn.disabled = !open;
+    }
+
+    function sendMessage(){
+      const text = msgInput.value.trim();
+      if(!text || !dataChannel || dataChannel.readyState!=='open') return;
+      dataChannel.send(text);
+      addBubble(text,'you');
+      msgInput.value='';
+    }
+
+    btnFind.addEventListener('click', async ()=>{
+      btnFind.disabled = true;
+      await startMatch();
+      btnNext.disabled = false;
+    });
+
+    btnNext.addEventListener('click', async ()=>{
+      await hangUp();
+      setTimeout(()=> btnFind.click(), 200); // auto-find next
+    });
+
+    /******************* CORE: MATCH & SIGNAL *******************/
+    async function startMatch(){
+      setStatus('matching…');
+      log('Searching for waiting room…');
+
+      // Try to join an existing waiting room (no answer yet)
+      const q = query(collection(db,'rooms'), where('status','==','waiting'), where('hasAnswer','==', false), limit(1));
+      const snap = await getDocs(q);
+
+      if(!snap.empty){
+        // Join as callee
+        isCaller = false;
+        roomRef = snap.docs[0].ref;
+        log('Joining existing room', roomRef.id);
+        await createConnection();
+        await calleeSignal(roomRef);
+      } else {
+        // Create a new room as caller
+        isCaller = true;
+        roomRef = await createRoom();
+        log('Created room', roomRef.id);
+        await callerSignal(roomRef);
+      }
+    }
+
+    async function createConnection(){
+      pc = new RTCPeerConnection({iceServers});
+      remoteStream = new MediaStream();
+      remoteVideo.srcObject = remoteStream;
+
+      // Local tracks
+      localStream.getTracks().forEach(track=> pc.addTrack(track, localStream));
+
+      // Remote tracks
+      pc.addEventListener('track', (e)=>{
+        e.streams[0].getTracks().forEach(t=> remoteStream.addTrack(t));
+      });
+
+      // ICE candidates
+      const callerCandidates = collection(roomRef,'callerCandidates');
+      const calleeCandidates = collection(roomRef,'calleeCandidates');
+
+      pc.addEventListener('icecandidate', async (event)=>{
+        if(event.candidate){
+          const target = isCaller ? callerCandidates : calleeCandidates;
+          await addDoc(target, event.candidate.toJSON());
+        }
+      });
+
+      pc.addEventListener('connectionstatechange', ()=>{
+        setStatus(pc.connectionState);
+        log('PC state:', pc.connectionState);
+      });
+
+      // Data channel
+      if(isCaller){
+        dataChannel = pc.createDataChannel('chat');
+        wireDataChannel(dataChannel);
+      } else {
+        pc.ondatachannel = (e)=>{
+          dataChannel = e.channel;
+          wireDataChannel(dataChannel);
+        };
+      }
+    }
+
+    function wireDataChannel(dc){
+      dc.addEventListener('open', ()=>{ setDCStatus(true); log('DataChannel open'); });
+      dc.addEventListener('close', ()=>{ setDCStatus(false); log('DataChannel closed'); });
+      dc.addEventListener('message', (e)=>{ addBubble(e.data,'them'); });
+    }
+
+    async function createRoom(){
+      const rooms = collection(db,'rooms');
+      const ref = doc(rooms);
+      await setDoc(ref, {
+        createdAt: Date.now(),
+        status: 'waiting',
+        hasAnswer: false
+      });
+      return ref;
+    }
+
+    async function callerSignal(ref){
+      await createConnection();
+
+      const offer = await pc.createOffer({ offerToReceiveAudio:true, offerToReceiveVideo:true });
+      await pc.setLocalDescription(offer);
+
+      await updateDoc(ref, { offer: offer.toJSON(), status: 'waiting', hasAnswer: false });
+
+      // Listen for answer
+      const unsub = onSnapshot(ref, async (snap)=>{
+        const data = snap.data();
+        if(!pc.currentRemoteDescription && data?.answer){
+          const answerDesc = new RTCSessionDescription(data.answer);
+          await pc.setRemoteDescription(answerDesc);
+          setStatus('connected');
+          unsub();
+        }
+      });
+
+      // Listen for callee ICE candidates
+      onSnapshot(collection(ref,'calleeCandidates'), (snap)=>{
+        snap.docChanges().forEach(async change=>{
+          if(change.type==='added'){
+            try{ await pc.addIceCandidate(new RTCIceCandidate(change.doc.data())); }
+            catch(err){ log('ICE add error', err); }
+          }
+        });
+      });
+    }
+
+    async function calleeSignal(ref){
+      const snap = await getDoc(ref);
+      const data = snap.data();
+      if(!data?.offer){
+        log('Room has no offer; starting over…');
+        return startMatch();
+      }
+
+      await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      await updateDoc(ref, { answer: answer.toJSON(), status: 'connecting', hasAnswer: true });
+
+      // Listen for caller ICE candidates
+      onSnapshot(collection(ref,'callerCandidates'), (snap)=>{
+        snap.docChanges().forEach(async change=>{
+          if(change.type==='added'){
+            try{ await pc.addIceCandidate(new RTCIceCandidate(change.doc.data())); }
+            catch(err){ log('ICE add error', err); }
+          }
+        });
+      });
+    }
+
+    async function hangUp(){
+      setStatus('ending…');
+      try{
+        if(pc){
+          pc.getSenders().forEach(s=>{ try{s.track?.stop();}catch{}});
+          pc.close();
+        }
+      }catch{}
+
+      // Keep local camera on between matches
+      if(localStream){
+        localStream.getTracks().forEach(t=> t.enabled = true);
+      }
+
+      setDCStatus(false);
+      dataChannel = null;
+
+      // Clean Firestore (best effort)
+      if(roomRef){
+        try{
+          await updateDoc(roomRef, { status: 'ended' });
+          // Optional: delete room to keep DB clean
+          // await deleteDoc(roomRef);
+        }catch{}
+      }
+
+      pc = null; remoteStream = null; roomRef = null; isCaller = false;
+      btnNext.disabled = true;
+      btnFind.disabled = false;
+      setStatus('ready');
+      log('Ended call');
+    }
+
+    // Auto-clean on unload
+    window.addEventListener('beforeunload', ()=>{ if(roomRef) updateDoc(roomRef,{status:'ended'}).catch(()=>{}); });
+  </script>
+</body>
+</html>
